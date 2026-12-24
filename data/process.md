@@ -9,7 +9,7 @@ Newest log entries go on top.
 |---|---|---|---|
 | 0 | Monorepo + Docker | done | Turborepo/pnpm, Next 16, NestJS 12 (ESM), postgres + minio, /api/health |
 | 1 | Database (TypeORM) | done | users, refresh_tokens, pages; Init migration; CLI runs on dist |
-| 2 | Authentication | not started | |
+| 2 | Authentication | done | JWT access (memory) + rotating refresh cookie with reuse detection; /login, /register, AuthGate |
 | 3 | Pages API | not started | |
 | 4 | Layout + Sidebar | not started | |
 | 5 | BlockNote editor + autosave | not started | |
@@ -20,10 +20,14 @@ Newest log entries go on top.
 ## Open problems / TODO
 - Postgres runs on host port 5434 (5432/5433 taken on the dev machine); change POSTGRES_PORT + DATABASE_URL together.
 - MinIO image is the community build `pgsty/minio` (upstream stopped publishing images); re-check before deploy.
-- Phase 2: always call `normalizeEmail()` in services/DTOs; the column transformer does not run in QueryBuilder/raw SQL.
-- Phase 2: refresh-token rotation with reuse detection needs `family_id` (or `replaced_by_id`) — add in the Phase 2 migration.
+- Always call `normalizeEmail()` in services/DTOs; the column transformer does not run in QueryBuilder/raw SQL.
+- Auth: an access JWT stays valid up to 15m after logout/reuse revocation (`sid` is not checked per request) — accepted; revisit for sensitive routes.
+- Auth: `trust proxy` is set whenever NODE_ENV=production; make it a `TRUST_PROXY` env setting before deploy (otherwise X-Forwarded-For spoofing bypasses rate limits).
+- Auth: throttler storage is in memory (per process); use a shared store if the API runs on several instances.
+- Web has no test runner yet; `safeNextPath` was checked with a one-off script only (add Vitest for web in Phase 8).
+- Production must keep web and API on the same site (e.g. app.x.com + api.x.com): the refresh cookie is SameSite=Strict and host-only.
 - Phase 3: serialize sibling changes per owner (advisory xact lock or FOR UPDATE), detect move cycles with a recursive CTE, set `updated_at` manually in raw SQL; sidebar queries must not select `content`.
-- Later: index `refresh_tokens.expires_at` when a cleanup job exists; consider partial trash index `(owner_id, archived_at) WHERE is_archived` in Phase 7.
+- Later: refresh_tokens grows with every refresh (rotated rows kept for reuse detection) — add a cleanup job + index `refresh_tokens.expires_at`; consider partial trash index `(owner_id, archived_at) WHERE is_archived` in Phase 7.
 - `cover_url`/`icon`: bucket is private — decide in Phase 6 whether to store object keys instead of URLs.
 
 ## Key decisions
@@ -36,6 +40,26 @@ Newest log entries go on top.
 - Env is validated on API startup with @nestjs/config + class-validator; errors list names only, never values.
 
 ## Log
+
+### 2026-12-24 — Phase 2: Authentication — done
+- Done: UsersModule (create with 409 on `uq_users_email`, lookups by normalized email); AuthModule with Passport local + jwt; `POST /auth/register|login|refresh|logout`, `GET /auth/me`; global `JwtAuthGuard` + `@Public()`, `@CurrentUser()`; `OriginGuard`; throttler; argon2id; migration `RefreshTokenFamily`; web `/login`, `/register` (react-hook-form + zod + shadcn Field), API client with in-memory access token and refresh-once retry, Zustand auth store, `AuthGate`/`GuestGate`, placeholder home with name + logout. Architect designed the flow and reviewed the diff (no HIGH; all 5 MEDIUM fixed).
+- Files: apps/api/src/auth/** (controller, service, token.service, password.service, refresh-cookie, constants, guards/, strategies/, decorators/, dto/), apps/api/src/users/users.{module,service}.ts, apps/api/src/{app.module,app.setup,main}.ts, apps/api/src/config/{duration,env.validation}.ts, apps/api/src/migrations/1798108686603-RefreshTokenFamily.ts, apps/api/test/*, apps/api/vitest.e2e.config.ts, packages/shared/src/auth.ts, apps/web/lib/api/{client,auth}.ts, apps/web/lib/auth/*, apps/web/components/auth/*, apps/web/app/(app)/*, apps/web/app/(auth)/*.
+- Decisions:
+  - Refresh token = 32 random bytes; DB stores HMAC-SHA256 keyed with JWT_REFRESH_SECRET (a DB leak alone cannot match cookies; changing the secret logs everyone out).
+  - `refresh_tokens.family_id` = session id; rotation on every refresh with sliding 7d expiry; `replaced_by_id`, `revoked_reason` (rotated|logout|reuse), `race_seen_at`.
+  - Rotation/reuse/logout take `pg_advisory_xact_lock(hashtextextended(family_id))` first, then the row lock (`FOR UPDATE`): no lost revocations, fixed lock order.
+  - Rotated <10s ago = race: 401 `refresh_race`, no token, session kept, `race_seen_at` set; a 2nd race presentation or a replay after 10s = reuse → whole family revoked (committed before the 401), cookie cleared. Only that family, not other devices.
+  - Cookie `refresh_token`: httpOnly, SameSite=Strict, Path=/api/auth, Secure in production, host-only; `Cache-Control: no-store` on auth routes.
+  - Access JWT HS256 15m: `sub`, `sid`, `iss=notion-api`, `aud=notion-web`; strategy pins alg/iss/aud, no DB hit; `/me` loads the user.
+  - CSRF: SameSite=Strict + `OriginGuard` (Origin must equal WEB_ORIGIN, missing = 403) on register/login/refresh/logout. Logout is public and always 204.
+  - argon2id m=19MiB t=2 p=1; dummy verify for unknown emails (same 401 message); login accepts string credentials from the body only (passport-local would read the query string).
+  - Throttler: `default` 100/min per IP + `credentials` throttler; login 20/min per IP and 5/min per IP+email, register 5/min, refresh 30/min. `THROTTLE_ENABLED=false` only for e2e.
+  - Env: TTLs must match `^\d+[smhd]$`; access and refresh secrets must differ.
+  - Route protection is client-side (`AuthGate` restores the session via refresh on load), because the in-memory token and the API-host cookie are invisible to Next proxy. Single-flight refresh + `navigator.locks` across tabs; `BroadcastChannel('auth')` propagates logout; logout waits for an in-flight refresh. `next` param is parsed and must stay same-origin.
+  - E2E tests use a separate `<db>_test` database created/migrated by the global setup; refuse to truncate any DB whose name does not end with `_test`.
+- Commands: `pnpm --filter api test:e2e` (needs `docker compose up -d`; override DB with `E2E_DATABASE_URL`).
+- Open: see "Open problems / TODO" (15m access-token window, TRUST_PROXY, in-memory throttler, web tests, refresh_tokens cleanup). TanStack Query not added yet (no server data on the web side so far).
+- Next: Phase 3 — Pages API.
 
 ### 2026-12-24 — Phase 1: Database (TypeORM) — done
 - Done: typeorm 1.1.4 + @nestjs/typeorm 12 + pg; `DatabaseModule` (forRootAsync with ConfigService, synchronize false); CLI data source; entities `User`, `RefreshToken`, `Page`; initial migration (run/revert/re-run verified on a fresh DB, `--check` shows no drift); shared types `PublicUser`, `PageSummary`, `Page`, `PageContent`; unit test for `normalizeEmail`.

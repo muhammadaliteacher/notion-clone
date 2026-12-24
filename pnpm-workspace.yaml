@@ -5,6 +5,7 @@ packages:
 onlyBuiltDependencies:
   - '@nestjs/core'
   - '@swc/core'
+  - argon2
   - msw
   - sharp
   - unrs-resolver

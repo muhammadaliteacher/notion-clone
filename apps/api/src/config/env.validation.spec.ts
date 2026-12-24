@@ -31,6 +31,21 @@ describe('validateEnv', () => {
     );
   });
 
+  it('rejects identical access and refresh secrets', () => {
+    expect(() => validateEnv({ ...valid, JWT_REFRESH_SECRET: valid.JWT_ACCESS_SECRET })).toThrow(
+      'must be different',
+    );
+  });
+
+  it('rejects a bad token TTL format', () => {
+    expect(() => validateEnv({ ...valid, JWT_ACCESS_TTL: '15 minutes' })).toThrow('JWT_ACCESS_TTL');
+  });
+
+  it('enables throttling unless THROTTLE_ENABLED is "false"', () => {
+    expect(validateEnv(valid).THROTTLE_ENABLED).toBe(true);
+    expect(validateEnv({ ...valid, THROTTLE_ENABLED: 'false' }).THROTTLE_ENABLED).toBe(false);
+  });
+
   it('rejects a non-boolean MINIO_USE_SSL', () => {
     expect(() => validateEnv({ ...valid, MINIO_USE_SSL: 'yes' })).toThrow('MINIO_USE_SSL');
   });

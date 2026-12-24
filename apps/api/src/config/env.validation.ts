@@ -13,6 +13,7 @@ import {
   MinLength,
   validateSync,
 } from 'class-validator';
+import { DURATION_PATTERN } from './duration.js';
 
 export class EnvironmentVariables {
   @IsIn(['development', 'test', 'production'])
@@ -35,13 +36,20 @@ export class EnvironmentVariables {
   @MinLength(32)
   JWT_REFRESH_SECRET!: string;
 
-  @IsString()
-  @IsNotEmpty()
+  @Matches(DURATION_PATTERN, { message: 'JWT_ACCESS_TTL must look like 15m (units s, m, h, d)' })
   JWT_ACCESS_TTL: string = '15m';
 
-  @IsString()
-  @IsNotEmpty()
+  @Matches(DURATION_PATTERN, { message: 'JWT_REFRESH_TTL must look like 7d (units s, m, h, d)' })
   JWT_REFRESH_TTL: string = '7d';
+
+  // Rate limiting of the auth routes; switched off only by the e2e tests.
+  @Transform(({ obj }: { obj: Record<string, unknown> }) => {
+    const raw = obj.THROTTLE_ENABLED;
+    if (raw === undefined || raw === 'true') return true;
+    return raw === 'false' ? false : raw;
+  })
+  @IsBoolean()
+  THROTTLE_ENABLED: boolean = true;
 
   @IsString()
   @IsNotEmpty()
@@ -80,11 +88,13 @@ export function validateEnv(config: Record<string, unknown>): EnvironmentVariabl
     exposeDefaultValues: true,
   });
   const errors = validateSync(env, { skipMissingProperties: false });
-  if (errors.length > 0) {
+  const messages = errors.map((e) => Object.values(e.constraints ?? {}).join(', '));
+  if (env.JWT_ACCESS_SECRET && env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET) {
+    messages.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be different');
+  }
+  if (messages.length > 0) {
     // Only names and rules are reported, never values: they may be secrets.
-    const details = errors
-      .map((e) => `  - ${Object.values(e.constraints ?? {}).join(', ')}`)
-      .join('\n');
+    const details = messages.map((m) => `  - ${m}`).join('\n');
     throw new Error(`Invalid environment variables:\n${details}`);
   }
   return env;

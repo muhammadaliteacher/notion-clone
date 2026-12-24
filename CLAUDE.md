@@ -99,6 +99,7 @@ pnpm 10 via corepack: `corepack enable pnpm`. Env files: copy `apps/api/.env.exa
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` — all workspaces via turbo
 - `pnpm format` / `pnpm format:check` — Prettier
 - `pnpm --filter api test` / `pnpm --filter api test:watch` — API unit tests (Vitest)
+- `pnpm --filter api test:e2e` — API e2e tests (builds first; needs `docker compose up -d`; uses a separate `<db>_test` database, override with `E2E_DATABASE_URL`)
 - `pnpm --filter <web|api|@notion/shared> <script>` — run one workspace's script
 - `curl http://localhost:4000/api/health` — returns `{"status":"ok"}`
 - Migrations (each builds first, CLI runs on `dist/database/data-source.js`): `pnpm --filter api migration:generate src/migrations/<Name>` (then `pnpm format`), `migration:run`, `migration:revert`, `migration:show`, `migration:create src/migrations/<Name>` (empty)
