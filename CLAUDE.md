@@ -101,7 +101,7 @@ pnpm 10 via corepack: `corepack enable pnpm`. Env files: copy `apps/api/.env.exa
 - `pnpm --filter api test` / `pnpm --filter api test:watch` — API unit tests (Vitest)
 - `pnpm --filter <web|api|@notion/shared> <script>` — run one workspace's script
 - `curl http://localhost:4000/api/health` — returns `{"status":"ok"}`
-- Migrations (added in Phase 1): `pnpm --filter api migration:generate src/migrations/<Name>` / `pnpm --filter api migration:run`
+- Migrations (each builds first, CLI runs on `dist/database/data-source.js`): `pnpm --filter api migration:generate src/migrations/<Name>` (then `pnpm format`), `migration:run`, `migration:revert`, `migration:show`, `migration:create src/migrations/<Name>` (empty)
 
 Notes: NestJS 12 is ESM-only — relative imports in `apps/api` need `.js` extensions.
 `packages/shared` is consumed from its `dist/`; turbo builds it before dev/lint/typecheck/test.
