@@ -1,0 +1,134 @@
+# Pages API examples for the VS Code "REST Client" extension or the JetBrains HTTP client.
+# Run the requests from top to bottom: each one stores its response for the next (the `# @name` values).
+# Every pages request needs a valid access token from `login`.
+
+@baseUrl = http://localhost:4000/api
+@origin = http://localhost:3000
+
+### Register (run once, before login; skip if the account already exists)
+# @name register
+POST {{baseUrl}}/auth/register
+Origin: {{origin}}
+Content-Type: application/json
+
+{
+  "email": "ann@example.com",
+  "password": "correct-horse",
+  "name": "Ann"
+}
+
+### Login (you should register first; the access token is taken from this response)
+# @name login
+POST {{baseUrl}}/auth/login
+Origin: {{origin}}
+Content-Type: application/json
+
+{
+  "email": "ann@example.com",
+  "password": "correct-horse"
+}
+
+@token = {{login.response.body.accessToken}}
+
+### GET non-archived pages as a nested tree
+GET {{baseUrl}}/pages/tree
+Authorization: Bearer {{token}}
+
+### Create a root page (parentId omitted)
+# @name root
+POST {{baseUrl}}/pages
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "title": "Getting started"
+}
+
+### Create a child page under the root
+# @name child
+POST {{baseUrl}}/pages
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "parentId": "{{root.response.body.id}}",
+  "title": "Child page"
+}
+
+### Get one page with its content and breadcrumbs
+GET {{baseUrl}}/pages/{{root.response.body.id}}
+Authorization: Bearer {{token}}
+
+### Update title, icon and content (BlockNote blocks)
+PATCH {{baseUrl}}/pages/{{child.response.body.id}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "title": "Child page (edited)",
+  "icon": "📄",
+  "content": [
+    {
+      "type": "paragraph",
+      "content": [{ "type": "text", "text": "Hello world", "styles": {} }],
+      "children": []
+    }
+  ]
+}
+
+### Move the child to the root, at position 0
+PATCH {{baseUrl}}/pages/{{child.response.body.id}}/move
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "parentId": null,
+  "position": 0
+}
+
+### Search live pages by title and plain text (limit 20)
+GET {{baseUrl}}/pages/search?q=hello
+Authorization: Bearer {{token}}
+
+### Archive the root page and all its descendants
+POST {{baseUrl}}/pages/{{root.response.body.id}}/archive
+Authorization: Bearer {{token}}
+
+### List archived pages (trash)
+GET {{baseUrl}}/pages/trash
+Authorization: Bearer {{token}}
+
+### Restore the root page and its descendants (if the parent is archived, it goes to root)
+POST {{baseUrl}}/pages/{{root.response.body.id}}/restore
+Authorization: Bearer {{token}}
+
+### Archive again, then permanently delete (only archived pages can be deleted; returns 204)
+POST {{baseUrl}}/pages/{{root.response.body.id}}/archive
+Authorization: Bearer {{token}}
+
+###
+# DELETE: permanent delete, only allowed for archived pages (204 No Content)
+DELETE {{baseUrl}}/pages/{{root.response.body.id}}
+Authorization: Bearer {{token}}
+
+### Expected error codes (comments only, not a request)
+# Expected error codes
+#
+# 400 Bad Request
+#   - validation failed (e.g. empty or too long title, invalid parentId UUID, bad content shape,
+#     position out of range, q missing or longer than 200 characters)
+#   - malformed page id (not a UUID)
+#   - move into itself or into one of its descendants
+#
+# 401 Unauthorized
+#   - no token, or an expired or invalid access token (send `Authorization: Bearer {{token}}`)
+#
+# 404 Not Found
+#   - page does not exist, or belongs to another user (the API never returns 403 for pages)
+#
+# 409 Conflict
+#   - patch, move or create-under a page that is archived
+#   - delete of a page that is not archived (archive it first)
+#
+# 413 Payload Too Large
+#   - request body over 2 MB

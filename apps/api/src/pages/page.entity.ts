@@ -62,6 +62,10 @@ export class Page {
   @Column({ name: 'content', type: 'jsonb', nullable: true })
   content!: PageContent | null;
 
+  /** Plain text of `content` for search; written by the app together with `content`. */
+  @Column({ name: 'search_text', type: 'text', default: '', select: false })
+  searchText!: string;
+
   /** Dense 0..n-1 order among siblings; renumbered in a transaction on move. */
   @Column({ name: 'position', type: 'integer', default: 0 })
   position!: number;

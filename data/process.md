@@ -10,7 +10,7 @@ Newest log entries go on top.
 | 0 | Monorepo + Docker | done | Turborepo/pnpm, Next 16, NestJS 12 (ESM), postgres + minio, /api/health |
 | 1 | Database (TypeORM) | done | users, refresh_tokens, pages; Init migration; CLI runs on dist |
 | 2 | Authentication | done | JWT access (memory) + rotating refresh cookie with reuse detection; /login, /register, AuthGate |
-| 3 | Pages API | not started | |
+| 3 | Pages API | done | 10 REST endpoints, recursive CTEs, per-owner advisory lock, batch archive/restore, search_text; architect review: no HIGH, 2 MEDIUM fixed |
 | 4 | Layout + Sidebar | not started | |
 | 5 | BlockNote editor + autosave | not started | |
 | 6 | Files (MinIO): cover, icon, images | not started | |
@@ -26,7 +26,10 @@ Newest log entries go on top.
 - Auth: throttler storage is in memory (per process); use a shared store if the API runs on several instances.
 - Web has no test runner yet; `safeNextPath` was checked with a one-off script only (add Vitest for web in Phase 8).
 - Production must keep web and API on the same site (e.g. app.x.com + api.x.com): the refresh cookie is SameSite=Strict and host-only.
-- Phase 3: serialize sibling changes per owner (advisory xact lock or FOR UPDATE), detect move cycles with a recursive CTE, set `updated_at` manually in raw SQL; sidebar queries must not select `content`.
+- Throttler: global 100/min per IP may be hit by autosave PATCH + sidebar traffic — debounce autosave and revisit limits in Phase 5.
+- Pages: deleting a page also deletes trash roots below it (children archived earlier), via FK cascade — show a "N pages will be deleted" count in Phase 7.
+- Pages: trash is capped at 200 rows without pagination; search is ILIKE without an index (full scan of the owner's pages) — add `pg_trgm` GIN indexes / pagination in Phase 7.
+- Pages: deleted pages will leave orphan MinIO objects (Phase 6).
 - Later: refresh_tokens grows with every refresh (rotated rows kept for reuse detection) — add a cleanup job + index `refresh_tokens.expires_at`; consider partial trash index `(owner_id, archived_at) WHERE is_archived` in Phase 7.
 - `cover_url`/`icon`: bucket is private — decide in Phase 6 whether to store object keys instead of URLs.
 
@@ -38,8 +41,28 @@ Newest log entries go on top.
 - Versions: NestJS 12 (ESM, Vitest), Next.js 16 (App Router, cacheComponents), TypeScript 6.0 (7.x not yet supported by typescript-eslint / Next ESLint), ESLint 10, Tailwind 4, shadcn/ui (base-nova).
 - DB: TypeORM 1.x, explicit snake_case names for every column/index/constraint; integer dense `position`; archive is a soft flag, FK cascades are for hard delete only.
 - Env is validated on API startup with @nestjs/config + class-validator; errors list names only, never values.
+- Pages tree: adjacency list + recursive CTEs (owner_id in every step, `CYCLE` guard), not TypeORM `@Tree`; structural ops take a per-owner advisory lock.
 
 ## Log
+
+### 2026-12-24 — Phase 3: Pages API — done
+- Done: `PagesModule` with `GET /pages/tree|trash|search`, `GET/PATCH/DELETE /pages/:id`, `POST /pages`, `PATCH /pages/:id/move`, `POST /pages/:id/archive|restore`; shared request/response types and limits; migration `AddPageSearchText`; global JSON body guard; unit tests (helpers, validator, PagesService) and e2e tests (all flows, two-user isolation, concurrency). Architect designed the tree/move/archive logic and reviewed the diff (no HIGH; MEDIUM deep-nesting 500 and NUL/surrogate 500 fixed; LOW empty-PATCH-on-archived and archive timestamp fixed).
+- Files: apps/api/src/pages/** (controller, service, repository, module, page-tree, positions, plain-text, like-escape, dto/, validators/, specs), apps/api/src/common/{json-body-guard,is-storable-text}.ts(+spec), apps/api/src/migrations/1798109454931-AddPageSearchText.ts, apps/api/src/{app.module,app.setup}.ts, apps/api/src/pages/page.entity.ts, apps/api/test/pages.e2e-spec.ts, apps/api/pages.http, packages/shared/src/page.ts.
+- Decisions:
+  - Recursive CTE over the adjacency list instead of TypeORM tree (closure/mpath needs its own schema, ignores the composite owner FK, no archive filter or ordering). Every CTE step filters `owner_id`; `CYCLE` clause guards loops.
+  - All SQL lives in `PagesRepository` as raw SQL (TypeORM update builders would bump `updated_at` on renumbering). UPDATE/DELETE ... RETURNING is wrapped in `WITH ... SELECT` (TypeORM returns `[rows, count]` for UPDATE/DELETE).
+  - One `pg_advisory_xact_lock(hashtextextended('pages:'||owner))` for create/move/archive/restore/delete: a move touches two sibling groups, and crossing moves A->B / B->A could both pass a per-group cycle check. PATCH is a single `UPDATE ... WHERE is_archived = false` outside the lock (404 vs 409 decided by a follow-up select).
+  - Invariant: a live page has a live parent (or is a root). Create/move into an archived parent = 409; moving an archived page = 409; cycle or self = 400; foreign or missing ids = 404 everywhere.
+  - Move `position` = final index in the target sibling list (dnd-kit `arrayMove`), clamped to [0, n]; only changed positions are written; the old group is renumbered densely.
+  - Archive = one batch with a single `archived_at` (`clock_timestamp()` read once, after the lock). Restore brings back only that batch (compared in SQL, no JS Date precision loss), goes back under a live parent or to the root, always last. Trash lists only trash roots.
+  - Delete only archived pages (409 otherwise); descendants go by FK cascade.
+  - Search: `search_text` column (select: false) filled by `extractPlainText` on PATCH; ILIKE on title + search_text with `%`/`_`/`\` escaped; live pages only; title matches first; limit 20.
+  - `content`: array of `{type: string}` blocks, ≤ 10k top-level blocks and ≤ 1 MB JSON → 400; JSON body limit 2 MB → 413 above it.
+  - Global `jsonBodyGuard` after the JSON parser: depth ≤ 100 (class-transformer recursion would overflow → 500) and no NUL / lone surrogates in strings or keys (Postgres rejects them in text/jsonb). Query `q` uses `@IsStorableText`.
+  - `updated_at` is bumped only by PATCH; an empty PATCH returns the page unchanged (409 if archived). `coverUrl` is http(s) only until Phase 6.
+- Commands: `apps/api/pages.http` (VS Code REST Client / JetBrains HTTP client examples); `pnpm --filter api migration:run` applies `AddPageSearchText`.
+- Open: see "Open problems / TODO" (throttler vs autosave, delete cascades through earlier trash roots, trash cap/search index, orphan MinIO objects).
+- Next: Phase 4 — Layout + Sidebar.
 
 ### 2026-12-24 — Phase 2: Authentication — done
 - Done: UsersModule (create with 409 on `uq_users_email`, lookups by normalized email); AuthModule with Passport local + jwt; `POST /auth/register|login|refresh|logout`, `GET /auth/me`; global `JwtAuthGuard` + `@Public()`, `@CurrentUser()`; `OriginGuard`; throttler; argon2id; migration `RefreshTokenFamily`; web `/login`, `/register` (react-hook-form + zod + shadcn Field), API client with in-memory access token and refresh-once retry, Zustand auth store, `AuthGate`/`GuestGate`, placeholder home with name + logout. Architect designed the flow and reviewed the diff (no HIGH; all 5 MEDIUM fixed).
