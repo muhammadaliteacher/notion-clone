@@ -38,6 +38,7 @@ Newest log entries go on top.
 - Decisions: NestJS 12 (latest, ESM-only) with Vitest as in the official template; TypeScript ~6.0 because typescript-eslint and eslint-config-next do not support 7.x yet; Postgres on host port 5434 and all ports bound to 127.0.0.1; `pgsty/minio` image because upstream MinIO images were removed from Docker Hub; bucket is private (files will use presigned URLs); shared package consumed from dist so both Next and Nest read plain JS.
 - Commands: see CLAUDE.md "Commands" (`pnpm dev/lint/typecheck/test/format`, `docker compose up -d`).
 - Open: home page is a placeholder showing API status; Next generated apps/web/AGENTS.md automatically; peer-dependency warnings from eslint-config-next plugins on ESLint 10 (harmless, same as create-next-app default).
+- Git: repo on GitHub (`origin` = github.com/muhammadaliteacher/notion-clone, branch `main`); Phase 0 is the first commit `7f7000c` (the initial `init` commit was amended with a proper message and force-pushed); git author is set per repo (`git config --local`).
 - Next: Phase 1 — TypeORM + PostgreSQL connection, ESM-compatible migrations setup.
 
 <!-- New entries go here, newest first. Format:
